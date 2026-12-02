@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import List, Optional
 
 import PySimpleGUI as sg
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from core.config import APP_NAME
+from security import vault
 
 
 @dataclass
@@ -31,8 +32,11 @@ class Account:
     sessions_count: int = 0  # Anzahl der Spielsessions
 
 
+ACCOUNTS_FORMAT = "QuickLauncherAccounts"
+
+
 def derive_key(password: str, salt: bytes, iterations: int) -> bytes:
-    """Derive encryption key from password using PBKDF2."""
+    """Legacy PBKDF2 key (format version 1). Kept for old files and tests only."""
     kdf = PBKDF2HMAC(
         algorithm=hashes.SHA256(),
         length=32,
@@ -43,51 +47,78 @@ def derive_key(password: str, salt: bytes, iterations: int) -> bytes:
 
 
 def encrypt_accounts(password: str, accounts: List[Account]) -> dict:
-    """Encrypt accounts with master password."""
-    salt = os.urandom(16)
-    iterations = 390000
-    key = derive_key(password, salt, iterations)
-    fernet = Fernet(key)
-
-    payload = [account.__dict__ for account in accounts]
-    token = fernet.encrypt(json.dumps(payload).encode("utf-8"))
-
-    return {
-        "salt": base64.b64encode(salt).decode("ascii"),
-        "iterations": iterations,
-        "data": token.decode("ascii"),
-    }
+    """Encrypt accounts with the master password (scrypt + AES-256-GCM, see security/vault.py)."""
+    payload = json.dumps([account.__dict__ for account in accounts]).encode("utf-8")
+    return vault.seal(password, payload, ACCOUNTS_FORMAT, reuse_key=True)
 
 
 def decrypt_accounts(password: str, encrypted: dict) -> List[Account]:
-    """Decrypt accounts with master password."""
-    salt = base64.b64decode(encrypted["salt"].encode("ascii"))
-    iterations = int(encrypted.get("iterations", 390000))
-    key = derive_key(password, salt, iterations)
-    fernet = Fernet(key)
+    """Decrypt accounts with the master password (new and legacy file formats)."""
+    return _parse_accounts(vault.open_sealed(password, encrypted, ACCOUNTS_FORMAT, remember=True))
 
-    payload = fernet.decrypt(encrypted["data"].encode("ascii"))
-    accounts = json.loads(payload.decode("utf-8"))
-    return [Account(**item) for item in accounts]
+
+def _parse_accounts(opened: "vault.Opened") -> List[Account]:
+    try:
+        return [Account(**item) for item in json.loads(opened.plaintext.decode("utf-8"))]
+    except (ValueError, TypeError, UnicodeError) as exc:
+        raise vault.VaultFormatError("The accounts file is damaged.") from exc
+
+
+def _write_encrypted(accounts_file: Path, encrypted: dict) -> None:
+    with accounts_file.open("w", encoding="utf-8") as handle:
+        json.dump(encrypted, handle, indent=2, sort_keys=True)
 
 
 def load_accounts(accounts_file: Path, password: str) -> List[Account]:
-    """Load encrypted accounts from file."""
+    """
+    Load encrypted accounts from file.
+
+    A file written by an older QuickLauncher (PBKDF2 + Fernet) is re-encrypted with the
+    current scheme right after it was unlocked.
+    """
     if not accounts_file.exists():
         return []
 
     with accounts_file.open("r", encoding="utf-8") as handle:
         encrypted = json.load(handle)
-    return decrypt_accounts(password, encrypted)
+    opened = vault.open_sealed(password, encrypted, ACCOUNTS_FORMAT, remember=True)
+    accounts = _parse_accounts(opened)
+    if opened.legacy:
+        try:
+            _upgrade_file(accounts_file, password, accounts)
+            logging.getLogger("security").info(
+                "Accounts file upgraded to scrypt + AES-256-GCM")
+        except Exception as exc:  # unlocking must still work (e.g. read-only folder)
+            logging.getLogger("security").warning("Could not upgrade the accounts file: %s", exc)
+    return accounts
+
+
+def _upgrade_file(accounts_file: Path, password: str, accounts: List[Account]) -> None:
+    """Write the file in the current format; swap it in only after it proved readable."""
+    tmp_file = accounts_file.with_name(accounts_file.name + ".tmp")
+    try:
+        _write_encrypted(tmp_file, encrypt_accounts(password, accounts))
+        check = vault.open_sealed(password, json.loads(tmp_file.read_text(encoding="utf-8")),
+                                  ACCOUNTS_FORMAT)
+        if check.legacy or _parse_accounts(check) != accounts:
+            raise vault.VaultFormatError("upgrade verification failed")
+        os.replace(tmp_file, accounts_file)
+    finally:
+        if tmp_file.exists():
+            tmp_file.unlink()
 
 
 def save_accounts(
     accounts_file: Path, password: str, accounts: List[Account]
 ) -> None:
-    """Save accounts encrypted to file."""
-    encrypted = encrypt_accounts(password, accounts)
-    with accounts_file.open("w", encoding="utf-8") as handle:
-        json.dump(encrypted, handle, indent=2, sort_keys=True)
+    """Save accounts encrypted to file (atomic: a crash never leaves a half-written file)."""
+    tmp_file = accounts_file.with_name(accounts_file.name + ".tmp")
+    try:
+        _write_encrypted(tmp_file, encrypt_accounts(password, accounts))
+        os.replace(tmp_file, accounts_file)
+    finally:
+        if tmp_file.exists():
+            tmp_file.unlink()
 
 
 def verify_master_password(entered: str, current: str) -> bool:
@@ -106,11 +137,10 @@ def change_master_password(
     leave you with a half-written (unreadable) accounts file. No backup of the
     old file is kept: it would stay decryptable with the old password.
     """
-    encrypted = encrypt_accounts(new_password, accounts)
+    encrypted = encrypt_accounts(new_password, accounts)  # new password -> new random salt
     tmp_file = accounts_file.with_name(accounts_file.name + ".tmp")
     try:
-        with tmp_file.open("w", encoding="utf-8") as handle:
-            json.dump(encrypted, handle, indent=2, sort_keys=True)
+        _write_encrypted(tmp_file, encrypted)
         load_accounts(tmp_file, new_password)  # raises if it doesn't round-trip
         os.replace(tmp_file, accounts_file)
     finally:
@@ -208,7 +238,7 @@ def load_master_password(accounts_file: Path) -> Optional[str]:
         try:
             load_accounts(accounts_file, password)
             return password
-        except InvalidToken:
+        except (vault.WrongPasswordError, InvalidToken):
             sg.popup("Master password invalid", title=APP_NAME)
         except Exception as exc:
             sg.popup(f"Failed to unlock: {exc}", title=APP_NAME)

@@ -1,4 +1,4 @@
-# QuickLauncher v0.3.18
+# QuickLauncher v0.3.19
 
 Open source Wizard101 launcher with quick start, multi-instance, auto-login, playtime tracking, multi-window management, and extensible wizwalker integrations.
 
@@ -114,11 +114,21 @@ python main.py
 
 A new version makes the GitHub workflow publish a new release, and the in-app **Update** button then offers it to everyone on an older version.
 
+## Security
+
+Your accounts are stored encrypted with your master password:
+
+- the key is derived with **scrypt** (128 MiB of memory per password guess, so brute-forcing a stolen file is very expensive),
+- the data is encrypted with **AES-256-GCM**, which also detects a wrong password or any change to the file,
+- every save uses a fresh random nonce, and the file header (salt, KDF settings) is authenticated too.
+
+Files written by older versions (PBKDF2 + Fernet) are upgraded automatically the first time you unlock them. After that, older QuickLauncher versions can no longer read the file. The strength still depends on your master password: a long, unique one is the best protection.
+
 ## Backup & restore
 
 **Settings > Backup** exports your settings and accounts into one `.qlbackup` file, e.g. to move to a new PC.
 
-- **Export** asks for your current master password. The whole file is encrypted with it (PBKDF2 + Fernet, like the accounts file) - nothing in it is readable without the password. Keep the file and the password safe.
+- **Export** asks for your current master password. The whole file is encrypted with it (scrypt + AES-256-GCM, like the accounts file) - nothing in it is readable without the password. Keep the file and the password safe.
 - **Import** asks for the password the backup was made with, then lets you *add missing accounts* (keeps your existing ones) or *replace all accounts*, and optionally import the settings. Accounts are re-saved under **your own** master password, so a new PC can keep a different one.
 - A backup file is treated as untrusted: install paths, login servers, launch arguments, the update source and Discord webhooks are **never** imported.
 

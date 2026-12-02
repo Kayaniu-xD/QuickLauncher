@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v0.3.19 (2026-12-02)
+### Security
+- Accounts and backups are now encrypted with **scrypt** (memory-hard, 128 MiB) and **AES-256-GCM** (authenticated; the header is protected as well) instead of PBKDF2 + Fernet (AES-128-CBC). Wrong passwords and any tampering are detected; hostile KDF settings in a file are refused.
+- Existing accounts files are upgraded automatically on the first unlock (verified before the old file is replaced); old `.qlbackup` files can still be imported. Older QuickLauncher versions cannot read upgraded files.
+- Saving stays instant: the derived key is kept in memory while the app runs, only a new nonce is used per save.
+
 ## v0.3.18 (2026-11-17)
 ### Changes
 - "Set window title" (Launch -> Window options) is now off by default; existing installs are switched off once, and you can turn it on again at any time. Both Window options checkboxes are now saved as soon as you click them.

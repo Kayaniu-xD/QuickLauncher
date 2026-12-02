@@ -1,8 +1,9 @@
 """Encrypted export / import of the launcher's settings and accounts.
 
 A backup is ONE file (.qlbackup). Everything inside - settings and accounts - is
-encrypted with the master password using the same scheme as accounts.enc.json
-(PBKDF2-SHA256 + Fernet), so the file is useless without that password.
+encrypted with the master password using the same scheme as the accounts file
+(scrypt + AES-256-GCM, see security/vault.py), so the file is useless without that
+password. Backups made by older versions (PBKDF2 + Fernet) can still be imported.
 
 Exporting asks for the *current* master password. Importing asks for the password
 the backup was made with, then stores the accounts under the *local* master
@@ -22,17 +23,15 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 import PySimpleGUI as sg
-from cryptography.fernet import Fernet, InvalidToken
 
 from core.config import APP_NAME, APP_VERSION, DEFAULT_CONFIG, normalize_config
-from security.crypto import Account, derive_key, verify_master_password
+from security import vault
+from security.crypto import Account, verify_master_password
 
 BACKUP_FORMAT = "QuickLauncherBackup"
-BACKUP_VERSION = 1
+BACKUP_VERSION = 2
 BACKUP_EXTENSION = ".qlbackup"
 MAX_BACKUP_BYTES = 5 * 1024 * 1024          # a real backup is a few KB
-KDF_ITERATIONS = 390000                      # same as the accounts file
-_MIN_ITER, _MAX_ITER = 100_000, 1_000_000    # reject absurd values from a hostile file
 
 # Settings that are never imported (machine specific, or could redirect credentials,
 # updates or notifications if a hostile backup carried them).
@@ -86,16 +85,8 @@ def make_backup(config: dict, accounts: List[Account], password: str) -> dict:
         "config": config,
         "accounts": [account.__dict__ for account in accounts],
     }
-    salt = os.urandom(16)
-    key = derive_key(password, salt, KDF_ITERATIONS)
-    token = Fernet(key).encrypt(json.dumps(payload).encode("utf-8"))
-    return {
-        "format": BACKUP_FORMAT,
-        "backup_version": BACKUP_VERSION,
-        "salt": base64.b64encode(salt).decode("ascii"),
-        "iterations": KDF_ITERATIONS,
-        "data": token.decode("ascii"),
-    }
+    return vault.seal(password, json.dumps(payload).encode("utf-8"), BACKUP_FORMAT,
+                      extra_header={"backup_version": BACKUP_VERSION})
 
 
 def write_backup_file(path: Path, envelope: dict) -> None:
@@ -119,10 +110,11 @@ def read_backup_file(path: Path) -> dict:
         envelope = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise BackupError("This is not a QuickLauncher backup file.") from exc
+    needed = ("salt", "iterations", "data") if vault.is_legacy(envelope) else ("salt", "nonce", "data")
     if (not isinstance(envelope, dict) or envelope.get("format") != BACKUP_FORMAT
-            or not all(k in envelope for k in ("salt", "iterations", "data"))):
+            or not all(k in envelope for k in needed)):
         raise BackupError("This is not a QuickLauncher backup file.")
-    if envelope.get("backup_version", 0) > BACKUP_VERSION:
+    if not isinstance(envelope.get("backup_version", 0), int) or envelope.get("backup_version", 0) > BACKUP_VERSION:
         raise BackupError("This backup was made by a newer QuickLauncher. Please update first.")
     return envelope
 
@@ -130,17 +122,12 @@ def read_backup_file(path: Path) -> dict:
 def decrypt_backup(envelope: dict, password: str) -> dict:
     """Decrypt + validate. Raises BackupError (wrong password / damaged file)."""
     try:
-        iterations = int(envelope["iterations"])
-        salt = base64.b64decode(envelope["salt"].encode("ascii"))
-    except (KeyError, ValueError, TypeError, AttributeError) as exc:
-        raise BackupError("The backup file is damaged.") from exc
-    if not _MIN_ITER <= iterations <= _MAX_ITER:
-        raise BackupError("The backup file is damaged.")
-    try:
-        raw = Fernet(derive_key(password, salt, iterations)).decrypt(envelope["data"].encode("ascii"))
+        raw = vault.open_sealed(password, envelope, BACKUP_FORMAT).plaintext
         payload = json.loads(raw.decode("utf-8"))
-    except InvalidToken as exc:
+    except vault.WrongPasswordError as exc:
         raise BackupError("Wrong password, or the backup file is damaged.") from exc
+    except vault.VaultFormatError as exc:
+        raise BackupError(str(exc) if "newer" in str(exc) else "The backup file is damaged.") from exc
     except (ValueError, UnicodeError) as exc:
         raise BackupError("The backup file is damaged.") from exc
     return _validate_payload(payload)
