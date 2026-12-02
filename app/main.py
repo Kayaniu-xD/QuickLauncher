@@ -652,8 +652,7 @@ def main() -> int:
                 set_update_status(window, f"Could not start the installer: {exc}", good=False)
                 continue
             logger.info("Update installer started: %s", result["path"])
-            sg.popup("The installer has started.\nQuickLauncher will now close.", title=APP_NAME)
-            break
+            break  # close right away; the installer takes over (no extra message)
 
         if isinstance(event, str) and event.startswith("-OPEN-PUB-"):
             index = event[len("-OPEN-PUB-"):-1]

@@ -1,4 +1,4 @@
-# QuickLauncher v0.3.19
+# QuickLauncher v0.3.20
 
 Open source Wizard101 launcher with quick start, multi-instance, auto-login, playtime tracking, multi-window management, and extensible wizwalker integrations.
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v0.3.20 (2026-12-02)
+### Changes
+- After the update installer has started, QuickLauncher now closes right away instead of showing an "installer has started" message.
+
 ## v0.3.19 (2026-12-02)
 ### Security
 - Accounts and backups are now encrypted with **scrypt** (memory-hard, 128 MiB) and **AES-256-GCM** (authenticated; the header is protected as well) instead of PBKDF2 + Fernet (AES-128-CBC). Wrong passwords and any tampering are detected; hostile KDF settings in a file are refused.
