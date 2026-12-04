@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v0.3.21 (2026-12-04)
+### Changes
+- Settings: the mascot now has a clear "Turn off" / "Turn on" button (with its current state) instead of the small checkbox.
+
 ## v0.3.20 (2026-12-02)
 ### Changes
 - After the update installer has started, QuickLauncher now closes right away instead of showing an "installer has started" message.

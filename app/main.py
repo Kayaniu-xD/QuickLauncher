@@ -1302,8 +1302,11 @@ def main() -> int:
             save_config(paths["config_file"], config)
 
         # Mascot on/off: applied right away
-        if event == "-MASCOT-ON-":
-            config["mascot_enabled"] = bool(values.get("-MASCOT-ON-", True))
+        if event in ("-MASCOT-ON-", "-MASCOT-TOGGLE-"):
+            if event == "-MASCOT-TOGGLE-":
+                config["mascot_enabled"] = not config.get("mascot_enabled", True)
+            else:
+                config["mascot_enabled"] = bool(values.get("-MASCOT-ON-", True))
             save_config(paths["config_file"], config)
             window.close()
             window = build_window(config, accounts, log_file_path=str(log_file))
